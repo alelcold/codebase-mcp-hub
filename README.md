@@ -66,7 +66,8 @@ CODEHUB_TOKEN=chub_xxx python scripts/smoke_client.py http://<mac-name>.local:87
 
 ```bash
 pytest                                     # 單元測試 + 真實 HTTP/MCP 端到端測試
-codehub eval eval/queries.example.yaml --match exact  # 檢索品質 hit@k / MRR（換演算法前後都跑）
+cp eval/queries.example.yaml eval/queries.yaml       # 改成實際已索引的 repo 與完整相對路徑
+codehub eval eval/queries.yaml --match exact          # 檢索品質 hit@k / MRR（換演算法前後都跑）
 ```
 
 需求：Python 3.11+、`mcp` Python SDK 2.x。建議安裝 `ripgrep`。

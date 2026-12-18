@@ -22,6 +22,9 @@ def test_path_scoring(indexed, tmp_path, capsys):
     cases.write_text(r"- {query: upload build to s3, expect: ['tools\deploy.py']}", encoding="utf-8")
     results, _ = run_eval(indexed, cases, match="exact")
     assert results[0].rank == 1
+    cases.write_text("- {query: upload build to s3, expect: ['  tools/deploy.py ']}", encoding="utf-8")
+    results, _ = run_eval(indexed, cases, match="exact")
+    assert results[0].rank == 1
 
 
 @pytest.mark.parametrize("contents", [

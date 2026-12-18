@@ -37,8 +37,14 @@ launchctl kickstart -k gui/$(id -u)/com.codehub.server     # 重啟（新增 tok
 launchctl kickstart gui/$(id -u)/com.codehub.reindex       # 立即重新索引
 tail -f data/logs/server.err.log data/logs/reindex.log
 tail -f data/logs/audit.jsonl | jq .                        # 誰在查什麼
+# 回傳 0 個片段的搜尋（補 eval 題庫的候選）
+jq -c 'select(.rpc.tool == "search_codebase" and .result_count == 0) | {ts, args: .rpc.args}' data/logs/audit.jsonl
 ./deploy/macos/install.sh uninstall
 ```
+
+audit.jsonl 每筆記錄 client、來源 IP、HTTP 狀態、tool 名稱、參數摘要（截斷 500 字元）與耗時。
+`search_codebase`、`find_symbol`、`grep_code` 另有 `result_count`（回傳的片段、符號或命中行數），
+`grep_code` 另有 `truncated`。驗證失敗、其他 tool 或工具報錯的請求沒有這兩個欄位；HTTP 200 也可能是 MCP 工具錯誤。
 
 > LaunchAgent 要在使用者登入後才會跑。MacBook 當伺服器時建議開啟自動登入，
 > 或改成 `/Library/LaunchDaemons`（要 root，並設定 `UserName`）。

@@ -156,3 +156,62 @@ def test_git_repo_uses_ls_files_and_records_head(cfg):
     assert ".env" not in paths
     repo = conn.execute("SELECT git_branch, git_head FROM repos").fetchone()
     assert repo["git_branch"] == "main" and len(repo["git_head"]) == 40
+
+
+def _rg_proc(stdout_events, returncode, stderr=""):
+    import json as _json
+    import subprocess
+    return subprocess.CompletedProcess(args=["rg"], returncode=returncode,
+                                       stdout="\n".join(_json.dumps(e) for e in stdout_events),
+                                       stderr=stderr)
+
+
+def _rg_match(path, line, text):
+    return {"type": "match", "data": {"path": {"text": path}, "lines": {"text": text + "\n"},
+                                      "line_number": line}}
+
+
+def test_grep_keeps_results_when_rg_reports_per_file_errors(indexed, monkeypatch):
+    """rg exits 2 if any file failed (e.g. permission denied) but still finishes the search."""
+    import codehub.access as access
+    events = [_rg_match("./src/net/SocketClient.ts", 17, "setTimeout(...)"), {"type": "summary", "data": {}}]
+    monkeypatch.setattr(access, "_rg_available", lambda: True)
+    monkeypatch.setattr(access.subprocess, "run",
+                        lambda *a, **k: _rg_proc(events, 2, "rg: ./locked: Permission denied (os error 13)"))
+    conn = connect(indexed.db_path, readonly=True)
+    hits, truncated = grep(conn, indexed, "setTimeout")
+    assert [(h.path, h.line) for h in hits] == [("src/net/SocketClient.ts", 17)] and truncated is False
+
+
+def test_grep_fails_when_rg_cannot_search_fixed_string(indexed, monkeypatch):
+    import codehub.access as access
+    monkeypatch.setattr(access, "_rg_available", lambda: True)
+    monkeypatch.setattr(access.subprocess, "run", lambda *a, **k: _rg_proc([], 2, "rg: fatal"))
+    conn = connect(indexed.db_path, readonly=True)
+    with pytest.raises(ValueError, match="ripgrep could not complete"):
+        grep(conn, indexed, "setTimeout")
+
+
+@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="needs POSIX permissions enforced for a non-root user")
+def test_grep_with_unreadable_directory(indexed):
+    import shutil
+    if shutil.which("rg") is None:
+        pytest.skip("ripgrep not installed")
+    locked = indexed.repos[0].path / "src" / "locked"
+    locked.mkdir()
+    (locked / "Secret.ts").write_text("export const setTimeoutTwin = 1;\n")
+    locked.chmod(0)
+    try:
+        conn = connect(indexed.db_path, readonly=True)
+        hits, _ = grep(conn, indexed, "setTimeout")
+        assert ("src/net/SocketClient.ts", 17) in [(h.path, h.line) for h in hits]
+    finally:
+        locked.chmod(0o755)
+
+
+def test_grep_regex_unsupported_by_rg_falls_back_to_python(indexed):
+    """Look-ahead is valid for Python's re but rejected by ripgrep's default engine."""
+    conn = connect(indexed.db_path, readonly=True)
+    hits, _ = grep(conn, indexed, r"reconnect(?=WithBackoff)", regex=True, case_sensitive=True)
+    assert hits and {h.path for h in hits} == {"src/net/SocketClient.ts"}

@@ -42,7 +42,7 @@ def _expected_paths(case: dict, number: int, match: str) -> list[str]:
         return expected
     paths = []
     for value in expected:
-        path = PurePosixPath(value.replace("\\", "/"))
+        path = PurePosixPath(value.strip().replace("\\", "/"))
         if path.is_absolute() or not path.parts or ".." in path.parts or ":" in path.parts[0]:
             raise ValueError(f"case {number}: expected a repository-relative path")
         paths.append(path.as_posix())

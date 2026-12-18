@@ -8,6 +8,7 @@ therefore can be neither read nor grepped through the MCP server.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import sqlite3
@@ -18,6 +19,12 @@ from pathlib import Path
 from .config import Config
 from .indexer import decode
 from .paths import UnsafePath, glob_match, safe_join
+
+log = logging.getLogger("codehub.access")
+
+
+class _RgCannotRun(Exception):
+    """ripgrep stopped before searching (e.g. a Python regex it cannot parse)."""
 
 
 @dataclass
@@ -55,10 +62,16 @@ def grep(conn: sqlite3.Connection, cfg: Config, pattern: str, *, repo: str | Non
         if remaining <= 0:
             truncated = True
             break
+        found = None
         if _rg_available():
-            found, trunc = _grep_rg(r.name, r.path, pattern, allowed, path_glob, regex,
-                                    case_sensitive, remaining, timeout)
-        else:
+            try:
+                found, trunc = _grep_rg(r.name, r.path, pattern, allowed, path_glob, regex,
+                                        case_sensitive, remaining, timeout)
+            except _RgCannotRun:
+                # The pattern already compiled with Python's re (validated above), so the
+                # Python scan gives the semantics the caller asked for (e.g. look-ahead).
+                found = None
+        if found is None:
             found, trunc = _grep_py(r.name, r.path, pattern, allowed, path_glob, regex,
                                     case_sensitive, remaining)
         hits.extend(found)
@@ -78,14 +91,15 @@ def _grep_rg(repo: str, root: Path, pattern: str, allowed: set[str], path_glob: 
         proc = subprocess.run(cmd, cwd=root, capture_output=True, encoding="utf-8", timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
         return [], True
-    if proc.returncode not in (0, 1):
-        raise ValueError("ripgrep could not complete the search")
     hits: list[GrepHit] = []
+    completed = False  # rg emits a "summary" event once the whole search has run
     for line in proc.stdout.splitlines():
         try:
             ev = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if ev.get("type") == "summary":
+            completed = True
         if ev.get("type") != "match":
             continue
         data = ev["data"]
@@ -97,6 +111,16 @@ def _grep_rg(repo: str, root: Path, pattern: str, allowed: set[str], path_glob: 
         hits.append(GrepHit(repo, rel, data["line_number"], text[:400]))
         if len(hits) >= limit:
             return hits, True
+    if proc.returncode not in (0, 1):
+        # Exit code 2 means "an error happened". When the search still finished (summary
+        # event), the errors were per-file (e.g. permission denied): keep what was found.
+        detail = (proc.stderr or "").strip().splitlines()[:1]
+        if completed:
+            log.warning("ripgrep skipped some files in %s: %s", repo, detail[0] if detail else "unknown error")
+        elif regex:
+            raise _RgCannotRun(detail[0] if detail else "ripgrep failed")
+        else:
+            raise ValueError("ripgrep could not complete the search")
     hits.sort(key=lambda h: (h.path, h.line))
     return hits, False
 

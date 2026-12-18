@@ -26,8 +26,8 @@ flowchart LR
 | `indexer.py` | 增量索引：size+mtime → sha1 → 重新切 chunk；刪除已移除檔；記錄 git branch/HEAD |
 | `store.py` | SQLite schema、WAL |
 | `search.py` | BM25 + 重排序、symbol 查詢 |
-| `access.py` | grep（ripgrep，無則 Python fallback）、讀檔、列檔，全部限縮在「已索引檔案」 |
-| `security.py` | ASGI middleware：CIDR、token（sha256 比對、constant-time）、body 緩衝後寫 audit log |
+| `access.py` | grep（ripgrep，無則 Python fallback）、讀檔、列檔，全部限縮在「已索引檔案」。ripgrep 有部分檔案讀不到時仍保留已找到的結果；ripgrep 不支援的 regex（如 look-ahead）改用 Python 比對 |
+| `security.py` | ASGI middleware：CIDR、token（sha256 比對、constant-time）、body 緩衝後寫 audit log；`search_codebase`／`find_symbol`／`grep_code` 另記 `result_count`（grep 加 `truncated`），欄位定義見 [VERIFICATION.md](VERIFICATION.md) |
 | `server.py` | MCP tools、instructions、`/healthz`、stateless Streamable HTTP |
 | `evaluate.py` | hit@k / MRR |
 
