@@ -1,0 +1,46 @@
+# codehub 設定檔範例 — 複製成 config.yaml 後修改
+# 相對路徑以本檔所在目錄為基準；支援 ~ 與 $ENV。
+
+data_dir: ./data                 # SQLite 索引與 audit log
+
+server:
+  # 127.0.0.1 = 只給本機；0.0.0.0 = 開放給區網 / Tailscale 上的其他電腦
+  host: 0.0.0.0
+  port: 8765
+  path: /mcp
+  tokens_file: ./secrets/tokens.txt   # 由 `codehub token new <name>` 產生，只存 hash
+  tokens_env: CODEHUB_TOKENS          # 也可用環境變數 "name:token,name2:token2"
+  require_auth: true                  # 非 loopback 時強制為 true，否則拒絕啟動
+  allowed_cidrs:                      # 允許連線的來源 IP
+    - 127.0.0.0/8
+    - "::1/128"
+    - 192.168.0.0/16                  # 公司區網（依實際網段調整）
+    - 10.0.0.0/8
+    - 100.64.0.0/10                   # Tailscale
+  allowed_hosts: []                   # 選填：Host header 白名單，如 ["codehub-mac.local:8765"]
+  expose_reindex: false               # true 時開放 reindex 工具給遠端 AI
+  max_read_lines: 400
+
+index:
+  max_file_kb: 512                    # 超過的檔案不索引（通常是產生檔）
+  chunk_lines: 80
+  chunk_overlap: 15
+  extra_exclude:                      # 疊加在內建排除清單之上
+    - "**/generated/**"
+
+repos:
+  - name: game-frontend
+    path: ~/repos/game-frontend       # 不要放在 ~/Documents、~/Desktop（macOS 隱私權限會擋 launchd）
+    description: 遊戲前端（Cocos / TypeScript）
+    git_pull: true                    # 每次 index 前 git pull --ff-only
+    exclude:
+      - "assets/resources/**/*.json"
+
+  - name: build-system
+    path: ~/repos/build-system
+    description: Python 自動化建置系統
+    git_pull: true
+
+  # - name: unity-client
+  #   path: ~/repos/unity-client
+  #   include: ["Assets/Scripts/**", "Packages/**/*.cs", "**/*.md"]
