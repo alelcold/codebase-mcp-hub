@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.codehub.reindex</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__CODEHUB__</string>
+    <string>-c</string><string>__REPO_DIR__/config.yaml</string>
+    <string>index</string>
+  </array>
+  <key>WorkingDirectory</key><string>__REPO_DIR__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>__PATH__</string>
+  </dict>
+  <!-- 每 15 分鐘增量索引（repo 設定 git_pull: true 時會先 fast-forward pull） -->
+  <key>StartInterval</key><integer>900</integer>
+  <key>RunAtLoad</key><false/>
+  <key>LowPriorityIO</key><true/>
+  <key>Nice</key><integer>10</integer>
+  <key>StandardOutPath</key><string>__REPO_DIR__/data/logs/reindex.log</string>
+  <key>StandardErrorPath</key><string>__REPO_DIR__/data/logs/reindex.log</string>
+</dict>
+</plist>
