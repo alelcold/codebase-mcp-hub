@@ -1,0 +1,18 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+dist/
+build/
+
+# local runtime state
+config.yaml
+data/
+secrets/
+*.sqlite3
+*.sqlite3-*
+logs/
+.env
+.DS_Store

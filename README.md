@@ -1,0 +1,70 @@
+# codebase-mcp-hub
+
+把多個專案的 codebase 集中在一台 MacBook 上建索引，透過 **MCP（Streamable HTTP）** 開放給其他電腦上的 AI（Claude Code、Codex、Cursor、Claude Desktop…）查詢。
+
+**Phase 1 刻意不用向量資料庫**：檢索用 SQLite FTS5（BM25）加上程式碼專用的斷詞與輕量重排序。Mac 上不需要 GPU、不需要 embedding API，也不用多架一個資料庫服務。RAG 的「生成」交給呼叫端的 AI，這台伺服器只負責「檢索」。
+
+```
+ 其他電腦的 AI agent ──HTTP + Bearer token──▶  MacBook: codehub serve  ──▶ SQLite FTS5 index
+ (Claude Code / Codex / Cursor)                 (MCP tools, 唯讀)            ▲
+                                                                             │ launchd 每 15 分鐘
+                                                 codehub index ──git pull──┘ 增量索引
+```
+
+## 提供的 MCP tools
+
+| tool | 用途 |
+|---|---|
+| `list_repos` | 列出已索引的 repo、檔案/chunk 數、branch、HEAD、索引時間 |
+| `search_codebase` | 自然語言或識別字查詢（中英文皆可），回傳排序後的程式片段與行號 |
+| `find_symbol` | 找 class / function / method 的定義位置 |
+| `grep_code` | 精確字串或 regex 搜尋（ripgrep） |
+| `read_file` | 讀取已索引檔案（帶行號、分頁） |
+| `list_files` | 列出 repo 內已索引的檔案 |
+| `reindex` | 選用，`expose_reindex: true` 才會出現 |
+
+原則是**有索引才對外**：被排除、過大、二進位或疑似機密的檔案（`.env`、`*.pem`、`*secrets*`…）既搜不到，也讀不到、grep 不到。
+
+## 快速開始（本機試跑）
+
+```bash
+git clone <this repo> && cd codebase-mcp-hub
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+
+cp config.example.yaml config.yaml        # 編輯 repos 區段
+codehub index                             # 第一次全量，之後都是增量
+codehub search "斷線重連" --show 20        # 本機確認檢索品質
+codehub token new cody-pc                 # 產生 client token（只存 hash）
+codehub serve                             # http://0.0.0.0:8765/mcp
+```
+
+在其他電腦驗證：
+
+```bash
+CODEHUB_TOKEN=chub_xxx python scripts/smoke_client.py http://<mac-name>.local:8765/mcp "reconnect"
+```
+
+正式部署到 MacBook（launchd 常駐、開機自動啟動、定時索引）：見 [docs/DEPLOY_MACOS.md](docs/DEPLOY_MACOS.md)。
+各家 AI client 的連線設定：見 [docs/CLIENTS.md](docs/CLIENTS.md)。
+
+## 文件
+
+| 文件 | 內容 |
+|---|---|
+| [docs/PLAN.md](docs/PLAN.md) | 目標、範圍、分階段計畫與驗收標準 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 元件、資料流、索引 schema、排序公式 |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | 架構決策紀錄（為什麼先不用向量 DB、為什麼 stateless HTTP…） |
+| [docs/DEPLOY_MACOS.md](docs/DEPLOY_MACOS.md) | MacBook 部署、網路、安全、維運 |
+| [docs/CLIENTS.md](docs/CLIENTS.md) | Claude Code / Codex / Cursor / Claude Desktop 設定 |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Phase 2+：hybrid 檢索、向量、tree-sitter、reranker |
+| [docs/LEARNING_LOG.md](docs/LEARNING_LOG.md) | 實作過程的量測數據與學到的事 |
+
+## 開發
+
+```bash
+pytest                                     # 單元測試 + 真實 HTTP/MCP 端到端測試
+codehub eval eval/queries.example.yaml     # 檢索品質 hit@k / MRR（換演算法前後都跑）
+```
+
+需求：Python 3.11+、`mcp` Python SDK 2.x。建議安裝 `ripgrep`。
