@@ -1,0 +1,19 @@
+# 檢索品質評估題庫：codehub eval eval/queries.yaml -k 5
+# 建議：用實際開發時真的會問的問題，20–50 題；expect 寫得越精確越好（完整相對路徑）。
+# 每次改斷詞、權重、chunking 或引入向量前後都跑一次，把分數記到 docs/LEARNING_LOG.md。
+
+- query: websocket 斷線重連
+  repo: game-frontend
+  expect: [assets/scripts/net/SocketClient.ts]
+
+- query: where is the room list rendered in the lobby
+  repo: game-frontend
+  expect: [assets/scripts/ui/LobbyView.ts]
+
+- query: 上傳建置產物到 S3 並刷新 CloudFront
+  repo: build-system
+  expect: [deploy/s3_uploader.py]
+
+- query: rollback to previous version
+  repo: build-system
+  expect: [rollback]
