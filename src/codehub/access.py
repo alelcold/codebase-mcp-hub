@@ -75,9 +75,11 @@ def _grep_rg(repo: str, root: Path, pattern: str, allowed: set[str], path_glob: 
         cmd.append("--fixed-strings")
     cmd += ["-e", pattern, "--", "."]
     try:
-        proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout, check=False)
+        proc = subprocess.run(cmd, cwd=root, capture_output=True, encoding="utf-8", timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
         return [], True
+    if proc.returncode not in (0, 1):
+        raise ValueError("ripgrep could not complete the search")
     hits: list[GrepHit] = []
     for line in proc.stdout.splitlines():
         try:
@@ -88,7 +90,7 @@ def _grep_rg(repo: str, root: Path, pattern: str, allowed: set[str], path_glob: 
             continue
         data = ev["data"]
         rel = data["path"].get("text", "")
-        rel = rel[2:] if rel.startswith("./") else rel
+        rel = Path(rel).as_posix()
         if rel not in allowed or (path_glob and not glob_match(rel, path_glob)):
             continue
         text = data["lines"].get("text", "").rstrip("\n")

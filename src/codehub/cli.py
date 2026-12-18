@@ -99,9 +99,16 @@ def _cmd_token(args, cfg) -> int:
 
 
 def _cmd_eval(args, cfg) -> int:
+    import yaml
+
     from .evaluate import run_eval
 
-    results, metrics = run_eval(cfg, Path(args.queries), k=args.k)
+    try:
+        results, metrics = run_eval(cfg, Path(args.queries), k=args.k, match=args.match)
+    except (ValueError, yaml.YAMLError) as exc:
+        print(f"Invalid evaluation: {exc}", file=sys.stderr)
+        return 2
+    print(f"match={args.match}  k={args.k}")
     for r in results:
         mark = f"rank {r.rank}" if r.rank else "MISS"
         print(f"[{mark:>7}] {r.query}")
@@ -149,6 +156,8 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("eval", help="retrieval metrics (hit@k, MRR) for a query set")
     s.add_argument("queries", help="YAML query file, see eval/queries.example.yaml")
     s.add_argument("-k", type=int, default=5)
+    s.add_argument("--match", choices=["substring", "exact"], default="substring",
+                   help="compare expected paths by substring (legacy) or full relative path")
     s.set_defaults(fn=_cmd_eval)
 
     args = p.parse_args(argv)

@@ -31,7 +31,7 @@ from .indexer import index_all
 from .paths import UnsafePath
 from .search import find_symbols, search
 from .security import (GuardMiddleware, audit_logger, check_startup_safety, is_loopback,
-                       load_tokens, tokens_file_permissions_ok)
+                       load_tokens, record_results, tokens_file_permissions_ok)
 from .store import connect
 
 log = logging.getLogger("codehub.server")
@@ -106,6 +106,7 @@ def create_server(cfg: Config) -> MCPServer:
         """
         hits, qterms = await run_db(lambda c: search(c, query, repo=repo, language=language,
                                                      path_glob=path_glob, top_k=top_k))
+        record_results(len(hits))
         if not qterms:
             return "Query has no searchable terms; add identifiers or keywords."
         if not hits:
@@ -131,6 +132,7 @@ def create_server(cfg: Config) -> MCPServer:
     ) -> str:
         """Find where symbols are defined (regex-based symbol table)."""
         rows = await run_db(lambda c: find_symbols(c, name, repo=repo, kind=kind, exact=exact, limit=limit))
+        record_results(len(rows))
         if not rows:
             return f"No symbol matching {name!r}. Try search_codebase or grep_code."
         return "\n".join(f"- {r['repo']}:{r['path']}:{r['line']} [{r['kind']}] `{r['signature']}`" for r in rows)
@@ -148,6 +150,7 @@ def create_server(cfg: Config) -> MCPServer:
         hits, truncated = await run_db(lambda c: grep(c, cfg, pattern, repo=repo, path_glob=path_glob,
                                                       regex=regex, case_sensitive=case_sensitive,
                                                       max_results=max_results))
+        record_results(len(hits), truncated=truncated)
         if not hits:
             return f"No matches for {pattern!r}."
         out = [f"- {h.repo}:{h.path}:{h.line}: {h.text.strip()}" for h in hits]

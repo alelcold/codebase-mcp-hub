@@ -20,6 +20,7 @@ import logging
 import os
 import secrets
 import time
+from contextvars import ContextVar
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -86,6 +87,18 @@ def audit_logger(cfg: Config) -> logging.Logger:
         logger.setLevel(logging.INFO)
         logger.propagate = False
     return logger
+
+
+# MCP runs tools in child tasks. Share a fresh mutable record per HTTP request.
+_audit_results: ContextVar[dict | None] = ContextVar("audit_results", default=None)
+
+
+def record_results(count: int, *, truncated: bool | None = None) -> None:
+    fields = _audit_results.get()
+    if fields is not None:
+        fields["result_count"] = count
+        if truncated is not None:
+            fields["truncated"] = truncated
 
 
 class GuardMiddleware:
@@ -179,9 +192,14 @@ class GuardMiddleware:
         t0 = time.monotonic()
         scope = dict(scope)
         scope.setdefault("state", {})["codehub_client"] = client
-        await self.app(scope, replay if scope.get("method") == "POST" else receive, send_wrapper)
+        results = {}
+        context_token = _audit_results.set(results)
+        try:
+            await self.app(scope, replay if scope.get("method") == "POST" else receive, send_wrapper)
+        finally:
+            _audit_results.reset(context_token)
         self._log(ip=ip, client=client, path=path, status=status_box["status"],
-                  rpc=_rpc_summary(body), ms=round((time.monotonic() - t0) * 1000, 1))
+                  rpc=_rpc_summary(body), ms=round((time.monotonic() - t0) * 1000, 1), **results)
 
     def _log(self, **fields: Any) -> None:
         if self.audit is None:

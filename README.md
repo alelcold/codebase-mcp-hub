@@ -62,9 +62,11 @@ CODEHUB_TOKEN=chub_xxx python scripts/smoke_client.py http://<mac-name>.local:87
 
 ## 開發
 
+[跨平台搜尋、HTTP 稽核與評估驗證](docs/VERIFICATION.md) 提供測試步驟、零命中查詢篩選方式和預期結果。舊題庫預設使用子字串比對，正式評估用 `--match exact` 比對完整相對路徑。
+
 ```bash
 pytest                                     # 單元測試 + 真實 HTTP/MCP 端到端測試
-codehub eval eval/queries.example.yaml     # 檢索品質 hit@k / MRR（換演算法前後都跑）
+codehub eval eval/queries.example.yaml --match exact  # 檢索品質 hit@k / MRR（換演算法前後都跑）
 ```
 
 需求：Python 3.11+、`mcp` Python SDK 2.x。建議安裝 `ripgrep`。

@@ -95,10 +95,21 @@ def test_read_file_symlink_escape(indexed, tmp_path):
     outside = tmp_path / "outside.ts"
     outside.write_text("export const stolen = 1;\n")
     link = indexed.repos[0].path / "src" / "link.ts"
-    link.symlink_to(outside)
+    try:
+        link.symlink_to(outside)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        # A directory junction exercises the same escape check without elevation.
+        import _winapi
+        folder = tmp_path / "external"
+        folder.mkdir()
+        outside.rename(folder / outside.name)
+        _winapi.CreateJunction(str(folder), str(link))
+        link = link / outside.name
     conn = connect(indexed.db_path, readonly=True)
-    with pytest.raises(UnsafePath):
-        read_file(conn, indexed, "demo", "src/link.ts")
+    with pytest.raises(UnsafePath, match="outside the repository"):
+        read_file(conn, indexed, "demo", link.relative_to(indexed.repos[0].path).as_posix())
 
 
 def test_grep_only_indexed_files(indexed):

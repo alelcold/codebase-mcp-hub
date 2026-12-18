@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import socket
 import threading
 import time
@@ -68,6 +69,12 @@ def test_mcp_client_end_to_end(server_url, indexed):
             res = await client.call_tool("search_codebase", {"query": "斷線重連", "top_k": 3})
             text = res.content[0].text
             assert "demo:src/net/SocketClient.ts" in text
+            miss = await client.call_tool("search_codebase", {"query": "zzzznomatchxyz"})
+            assert "No results" in miss.content[0].text
+            await client.call_tool("grep_code", {"pattern": "setTimeout"})
+            invalid = await client.call_tool("search_codebase", {"query": "test", "top_k": 0})
+            assert invalid.is_error
+            await client.call_tool("grep_code", {"pattern": "export", "max_results": 1})
             res = await client.call_tool("read_file", {"repo": "demo", "path": ".env"})
             assert res.is_error and "secret" in res.content[0].text
             res = await client.call_tool("list_repos", {})
@@ -77,7 +84,17 @@ def test_mcp_client_end_to_end(server_url, indexed):
 
     anyio.run(run)
     audit = (indexed.log_dir / "audit.jsonl").read_text(encoding="utf-8")
-    assert '"client": "tester"' in audit and '"tool": "search_codebase"' in audit
+    assert TOKEN not in audit
+    calls = [row for row in map(json.loads, audit.splitlines())
+             if (row.get("rpc") or {}).get("method") == "tools/call"]
+    assert all(row["client"] == "tester" for row in calls)
+    assert 1 <= calls[0]["result_count"] <= 3
+    assert calls[1]["result_count"] == 0
+    assert calls[2]["result_count"] == 1 and calls[2]["truncated"] is False
+    assert "result_count" not in calls[3]
+    assert calls[4]["truncated"] and calls[4]["result_count"] == 1
+    assert all("result_count" not in row for row in calls[5:7])
+    assert calls[7]["result_count"] >= 1
 
 
 def test_ip_allowlist_blocks():
@@ -130,3 +147,28 @@ def test_legacy_initialize_handshake(server_url, version):
     r = httpx.post(server_url + "/mcp", json=call, headers=h)
     assert r.status_code == 200, r.text
     assert "tools/deploy.py" in r.json()["result"]["content"][0]["text"]
+
+
+def test_concurrent_audit_counts(server_url, indexed):
+    from mcp.client.client import Client
+    from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+
+    async def call(query):
+        http = create_mcp_http_client(headers={"Authorization": f"Bearer {TOKEN}"})
+        async with Client(streamable_http_client(server_url + "/mcp", http_client=http)) as client:
+            result = await client.call_tool("search_codebase", {"query": query, "top_k": 1})
+            assert not result.is_error
+
+    async def run():
+        async with anyio.create_task_group() as group:
+            group.start_soon(call, "reconnectWithBackoff")
+            group.start_soon(call, "zzzznomatchxyz")
+
+    anyio.run(run)
+    audit = (indexed.log_dir / "audit.jsonl").read_text(encoding="utf-8")
+    counts = {}
+    for row in map(json.loads, audit.splitlines()):
+        rpc = row.get("rpc") or {}
+        if rpc.get("tool") == "search_codebase":
+            counts[json.loads(rpc["args"])["query"]] = row["result_count"]
+    assert counts == {"reconnectWithBackoff": 1, "zzzznomatchxyz": 0}
