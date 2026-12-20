@@ -2,9 +2,13 @@
 
 每一項都要拿**同一份 eval**（`codehub eval`）做前後比較，數據有改善才合併。
 
+## V1.0.6
+
+完成範圍與移交步驟見 [V1.0.6](V1.0.6.md)。使用管理者註冊裝置，進階身分整合及各 repo ACL 留待後續。
+
 ## Phase 1.x：小改進（不加新基礎設施）
 
-- [ ] 從 `audit.jsonl` 撈出「結果為空 / agent 換關鍵字重查」的查詢，補進 eval set
+- [ ] 依匿名彙總的零結果率，於部署環境人工撰寫對應 eval 題目
 - [ ] 同義詞表（`synonyms.yaml`：付款↔purchase/payment、登入↔login/auth）：在查詢端展開
 - [ ] `find_references`：用 symbol 名稱做 grep，排除定義行
 - [ ] `repo_overview` tool：README、目錄樹、主要語言比例、最近 commit

@@ -58,7 +58,7 @@ class Hit:
 
 def search(conn: sqlite3.Connection, query: str, *, repo: str | None = None,
            language: str | None = None, path_glob: str | None = None,
-           top_k: int = 8, per_file: int = 2) -> tuple[list[Hit], list[str]]:
+           top_k: int = 8, per_file: int = 2, scope: str | None = None) -> tuple[list[Hit], list[str]]:
     match = textproc.fts_query(query)
     qterms = textproc.query_terms(query)
     if match is None:
@@ -76,6 +76,12 @@ def search(conn: sqlite3.Connection, query: str, *, repo: str | None = None,
     if repo:
         sql.append("AND f.repo = ?")
         params.append(repo)
+    if scope == "flow":
+        sql.append("AND f.id IN (SELECT file_id FROM snapshots WHERE flow IS NOT NULL)")
+    elif scope == "docs":
+        sql.append("AND f.lang IN ('markdown', 'text')")
+    elif scope == "code":
+        sql.append("AND f.lang NOT IN ('markdown', 'text')")
     if language:
         sql.append("AND f.lang = ?")
         params.append(language.lower())

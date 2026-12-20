@@ -12,7 +12,7 @@ flowchart LR
     G["GuardMiddleware\nIP 白名單 · Bearer token · audit"]
     R -- git ls-files / pull --> IDX --> DB
     G --> SRV -- read-only --> DB
-    SRV -- read_file / grep --> R
+    SRV -- grep_code --> R
   end
   A1["Claude Code"] & A2["Codex"] & A3["Cursor / 其他"] -- "POST /mcp\nAuthorization: Bearer" --> G
 ```
@@ -23,12 +23,13 @@ flowchart LR
 | `paths.py` | glob 比對（`**` 語意）、`safe_join`（擋 `..`、絕對路徑、symlink 逃逸、機密檔） |
 | `textproc.py` | 斷詞：識別字整字 + 拆字（camelCase / snake_case）、CJK bigram、停用詞、FTS5 查詢組裝 |
 | `chunker.py` | 語言偵測、regex symbol 抽取（TS/JS/C#/Python/Go/Rust/Lua/Java/Kotlin/C++/Markdown）、以 symbol 為邊界切 chunk |
-| `indexer.py` | 增量索引：size+mtime → sha1 → 重新切 chunk；刪除已移除檔；記錄 git branch/HEAD |
+| `indexer.py` | 增量索引：重算檔案 SHA-1，僅對內容有變更的檔案重新切 chunk；刪除已移除檔；記錄 git branch/HEAD |
 | `store.py` | SQLite schema、WAL |
 | `search.py` | BM25 + 重排序、symbol 查詢 |
 | `access.py` | grep（ripgrep，無則 Python fallback）、讀檔、列檔，全部限縮在「已索引檔案」。ripgrep 有部分檔案讀不到時仍保留已找到的結果；ripgrep 不支援的 regex（如 look-ahead）改用 Python 比對 |
 | `security.py` | ASGI middleware：CIDR、token（sha256 比對、constant-time）、body 緩衝後寫 audit log；`search_codebase`／`find_symbol`／`grep_code` 另記 `result_count`（grep 加 `truncated`），欄位定義見 [VERIFICATION.md](VERIFICATION.md) |
 | `server.py` | MCP tools、instructions、`/healthz`、stateless Streamable HTTP |
+| `flows.py`、`evidence.py` | 流程標頭、分區搜尋、快照讀取及版本核對 |
 | `evaluate.py` | hit@k / MRR |
 
 ## 資料模型
@@ -36,6 +37,8 @@ flowchart LR
 ```
 repos(name, root, git_head, git_branch, indexed_at, file_count, chunk_count)
 files(id, repo, path, lang, size, mtime, sha1, lines)          UNIQUE(repo, path)
+versions(repo, generation, dirty, chunk_lines, overlap, failed)
+snapshots(file_id, body, flow)
 chunks(id, file_id, start_line, end_line, symbols, content)
 symbols(id, file_id, name, name_lower, kind, line, signature)
 chunks_fts USING fts5(path_terms, symbol_terms, body_terms)    rowid = chunks.id
@@ -76,7 +79,7 @@ score = bm25(path×2, symbols×6, body×1)
 ## 並行與一致性
 
 - SQLite WAL：`codehub index`（寫）與 `codehub serve`（唯讀連線，每次呼叫開一條）互不阻塞。
-- 索引每 200 個檔案 commit 一次；查詢最多看到「部分更新」的 repo，不會看到壞資料。
+- 單一 repo 的索引、原始碼快照及版本在同一個 SQLite transaction 提交。建置失敗會回復並標記 stale。跨 repo 獨立提交。
 - tools 是 async，DB 與檔案 I/O 丟到 thread（`anyio.to_thread`），不阻塞 event loop。
 
 ## 傳輸

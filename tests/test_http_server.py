@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import shutil
 import socket
+from pathlib import Path
 import threading
 import time
 
@@ -65,7 +67,8 @@ def test_mcp_client_end_to_end(server_url, indexed):
         async with Client(streamable_http_client(server_url + "/mcp", http_client=http)) as client:
             tools = {t.name for t in (await client.list_tools()).tools}
             assert tools == {"list_repos", "search_codebase", "find_symbol", "grep_code",
-                             "read_file", "list_files"}
+                             "read_file", "list_files", "list_projects", "get_project_overview",
+                             "search_flow", "search_docs", "search_code", "get_source"}
             res = await client.call_tool("search_codebase", {"query": "斷線重連", "top_k": 3})
             text = res.content[0].text
             assert "demo:src/net/SocketClient.ts" in text
@@ -87,7 +90,9 @@ def test_mcp_client_end_to_end(server_url, indexed):
     assert TOKEN not in audit
     calls = [row for row in map(json.loads, audit.splitlines())
              if (row.get("rpc") or {}).get("method") == "tools/call"]
-    assert all(row["client"] == "tester" for row in calls)
+    assert len({row["client"] for row in calls}) == 1
+    assert all(value not in audit for value in ("tester", "127.0.0.1", "斷線重連", "setTimeout", ".env"))
+    assert calls[3]["error"] in ("tool", "rpc")
     assert 1 <= calls[0]["result_count"] <= 3
     assert calls[1]["result_count"] == 0
     assert calls[2]["result_count"] == 1 and calls[2]["truncated"] is False
@@ -166,9 +171,60 @@ def test_concurrent_audit_counts(server_url, indexed):
 
     anyio.run(run)
     audit = (indexed.log_dir / "audit.jsonl").read_text(encoding="utf-8")
-    counts = {}
+    counts = []
     for row in map(json.loads, audit.splitlines()):
         rpc = row.get("rpc") or {}
         if rpc.get("tool") == "search_codebase":
-            counts[json.loads(rpc["args"])["query"]] = row["result_count"]
-    assert counts == {"reconnectWithBackoff": 1, "zzzznomatchxyz": 0}
+            counts.append(row["result_count"])
+    assert sorted(counts) == [0, 1]
+
+
+def test_versioned_workflow(server_url, indexed):
+    from mcp.client.client import Client
+    from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+    from codehub.indexer import index_all
+
+    root = indexed.repos[0].path
+    shutil.copytree(Path(__file__).parents[1] / "examples/demo", root, dirs_exist_ok=True)
+    assert not index_all(indexed)[0].errors
+
+    async def run():
+        http = create_mcp_http_client(headers={"Authorization": f"Bearer {TOKEN}",
+                                               "X-Codehub-Session": "private-session"})
+        async with Client(streamable_http_client(server_url + "/mcp", http_client=http)) as client:
+            async def call(name, **args):
+                response = await client.call_tool(name, args)
+                assert not response.is_error, response.content
+                return json.loads(response.content[0].text)
+
+            projects = await call("list_projects")
+            assert projects["projects"][0]["project"] == "demo"
+            info = await call("get_project_overview", project="demo")
+            params = {"project": "demo", "index_generation": info["index_generation"]}
+            flow = await call("search_flow", **params, query="任務獎勵", category="flow")
+            first = flow["results"][0]
+            assert first["needs_review"] and first["flow"]["event"] == "RewardGranted"
+            docs = await call("search_docs", **params, query="任務獎勵")
+            assert docs["results"][0]["path"] == "quest.flow.md"
+            code = await call("search_code", **params, query=first["flow"]["symbols"])
+            hit = code["results"][0]
+            assert hit["path"] == "Points.cs"
+            lines = await call("get_source", **params, path=hit["path"],
+                               indexed_commit=code["indexed_commit"], start_line=5, end_line=8)
+            assert "Total += amount" in lines["content"]
+            assert lines["content_hash"] == hit["content_hash"]
+            miss = await call("search_code", **params, query="zzzznomatchxyz")
+            assert miss["results"] == [] and miss["status"] == "indexed"
+            (root / "Points.cs").write_text("public class Changed {}")
+            index_all(indexed)
+            stale = await client.call_tool("get_source", {**params, "path": "Points.cs"})
+            assert stale.is_error
+
+    anyio.run(run)
+    audit = (indexed.log_dir / "audit.jsonl").read_text(encoding="utf-8")
+    for private in ("任務獎勵", "Points.cs", "demo", "private-session", "ApplyReward", "tester"):
+        assert private not in audit
+    rows = [json.loads(line) for line in audit.splitlines()]
+    flow = next(row for row in rows if row["rpc"].get("tool") == "search_flow")
+    assert flow["category"] == "flow" and flow["index_generation"]
+    assert flow["estimated_tokens"] > 0 and flow["actual_tokens"] is None

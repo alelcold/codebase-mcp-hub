@@ -1,16 +1,18 @@
 # 跨平台搜尋、HTTP 稽核與檢索評估驗證
 
-2026-12-19 · 基準 `643433d` · 分支 `fix/portable-search-audit-eval`
+2026-12-19 · 基準 `bde73bd` · 分支 `feature/hub-v1.0.6`
 
 ## 給 Claude 的驗證步驟
+
+先閱讀 [V1.0.6 驗收清單](V1.0.6.md)。
 
 在獨立目錄執行下列命令。測試使用暫存範例專案、SQLite 和本機回環 HTTP。Python 3.12 與 ripgrep 已安裝時，可用 uv 直接執行。
 
 ```sh
-git clone --branch fix/portable-search-audit-eval https://github.com/alelcold/codebase-mcp-hub.git hub-review
+git clone --branch feature/hub-v1.0.6 https://github.com/alelcold/codebase-mcp-hub.git hub-review
 cd hub-review
 git rev-parse HEAD
-git diff 643433d...HEAD --stat
+git diff bde73bd...HEAD --stat
 rg --version
 uv venv --python 3.12
 uv pip install -e ".[dev]"
@@ -44,10 +46,10 @@ uv run --no-sync python -m pytest tests/test_http_server.py -v
 | find_symbol | 回傳符號，受 limit 限制 |
 | grep_code | 回傳命中行。truncated 為 true 表示已達上限或逾時，結果可能不完整 |
 
-既有日誌、驗證失敗與其他工具可能缺少此欄位。HTTP 200 也可能包含 MCP 工具錯誤。以下命令只挑出回傳零個片段的搜尋，包含無可用詞的輸入。將候選問題加入題庫前，先人工判斷是否有明確的正確檔案。參數沿用既有 500 字元截斷規則，請在本機查看。
+既有日誌、驗證失敗與其他工具可能缺少此欄位。HTTP 200 也可能包含 MCP 工具錯誤。以下命令只挑出回傳零個片段的搜尋，包含無可用詞的輸入。將候選問題加入題庫前，先人工判斷是否有明確的正確檔案。稽核紀錄僅提供匿名統計，實際題目由使用者在部署端另行整理。
 
 ```sh
-jq -c 'select(.rpc.tool == "search_codebase" and .result_count == 0) | {ts, args: .rpc.args}' data/logs/audit.jsonl
+jq -c 'select(.rpc.tool == "search_codebase" and .result_count == 0) | {ts, category, project}' data/logs/audit.jsonl
 ```
 
 ### 3. 路徑評分
@@ -67,6 +69,6 @@ codehub -v eval eval/queries.yaml -k 5 --match substring
 
 預設 substring 供舊題庫重測。每題以首個匹配片段的排名計算倒數，前 k 個片段都未命中時記 0。同一檔案的多個片段各占一個排名。比較演算法時固定索引版本、題庫、k 和比對模式。
 
-## 本機紀錄
+## 歷史紀錄（0.1.0）
 
 Windows、Python 3.12.10，基準版 33 通過、2 失敗。修改後 43 通過、0 跳過，含本機 MCP HTTP 端到端測試。跨平台結果請查對應 commit 的 GitHub Actions。MacBook launchd 部署及實際專案評分另列為後續驗收。

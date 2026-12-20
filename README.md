@@ -11,10 +11,22 @@
                                                  codehub index ──git pull──┘ 增量索引
 ```
 
+## V1.0.6
+
+[導入與驗收](docs/V1.0.6.md) · [查證 Skill](skills/codehub-evidence/SKILL.md) · [合成範例](examples/demo)
+
+更新後先執行 `codehub index` 建立快照，再重啟服務。管理者用 `codehub token register device_01` 登記裝置。所有已授權裝置共享該實例的可查範圍。
+
 ## 提供的 MCP tools
 
 | tool | 用途 |
 |---|---|
+| `list_projects` | 列出設定中的專案、索引狀態與版本 |
+| `get_project_overview` | 查詢分支、commit、快照識別碼與各語言檔案數 |
+| `search_flow` | 限定搜尋 `*.flow.md` 的功能入口、條件與事件 |
+| `search_docs` | 搜尋 Markdown 與文字文件 |
+| `search_code` | 查詢程式碼摘要、行號與符號 |
+| `get_source` | 讀取指定快照的行號範圍，過期時要求重查 |
 | `list_repos` | 列出已索引的 repo、檔案/chunk 數、branch、HEAD、索引時間 |
 | `search_codebase` | 自然語言或識別字查詢（中英文皆可），回傳排序後的程式片段與行號 |
 | `find_symbol` | 找 class / function / method 的定義位置 |

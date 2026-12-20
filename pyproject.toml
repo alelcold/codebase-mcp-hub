@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "codebase-mcp-hub"
-version = "0.1.0"
+version = "1.0.6"
 description = "Multi-repo codebase RAG (SQLite FTS5 / BM25, no vector DB) served to other machines over MCP"
 readme = "README.md"
 requires-python = ">=3.11"

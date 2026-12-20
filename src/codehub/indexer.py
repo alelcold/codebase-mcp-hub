@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import sqlite3
@@ -15,7 +16,8 @@ from pathlib import Path
 from . import textproc
 from .chunker import chunk_file, detect_language
 from .config import Config, RepoConfig
-from .paths import any_match, is_secret
+from .paths import any_match, is_secret, safe_join
+from .flows import parse_flow
 from .store import connect
 
 log = logging.getLogger("codehub.indexer")
@@ -43,7 +45,7 @@ class RepoStats:
 
 def _git(root: Path, *args: str, timeout: int = 60) -> str | None:
     try:
-        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, encoding='utf-8',
                            timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -55,11 +57,16 @@ def list_candidate_files(repo: RepoConfig, exclude: list[str]) -> list[str]:
     root = repo.path
     rels: list[str]
     out = _git(root, "ls-files", "-co", "--exclude-standard", "-z") if (root / ".git").exists() else None
+    if out is None and (root / ".git").exists():
+        raise OSError("git ls-files failed")
     if out is not None:
         rels = [p for p in out.split("\0") if p]
     else:
         rels = []
-        for dirpath, dirnames, filenames in os.walk(root):
+        def raise_walk_error(exc):
+            raise exc
+
+        for dirpath, dirnames, filenames in os.walk(root, onerror=raise_walk_error):
             rel_dir = os.path.relpath(dirpath, root).replace(os.sep, "/")
             rel_dir = "" if rel_dir == "." else rel_dir + "/"
             # prune excluded directories early (big win for node_modules / Library)
@@ -101,9 +108,14 @@ def _delete_file_rows(conn: sqlite3.Connection, file_id: int) -> None:
 
 def _index_text(conn: sqlite3.Connection, file_id: int, rel: str, lang: str, text: str,
                 cfg: Config) -> int:
+    flow = parse_flow(rel, text)
+    conn.execute("INSERT OR REPLACE INTO snapshots VALUES (?,?,?)",
+                 (file_id, text, json.dumps(flow, ensure_ascii=False) if flow else None))
     chunks, symbols = chunk_file(text, lang, chunk_lines=cfg.index.chunk_lines,
-                                 overlap=cfg.index.chunk_overlap)
+                                 overlap=cfg.index.chunk_overlap, min_lines=0 if flow else 8)
     path_terms = textproc.term_string(rel)
+    if flow:
+        path_terms += " " + textproc.term_string(" ".join(flow.values()))
     for ch in chunks:
         cur = conn.execute(
             "INSERT INTO chunks(file_id, start_line, end_line, symbols, content) VALUES (?,?,?,?,?)",
@@ -118,7 +130,7 @@ def _index_text(conn: sqlite3.Connection, file_id: int, rel: str, lang: str, tex
     return len(chunks)
 
 
-def index_repo(conn: sqlite3.Connection, cfg: Config, repo: RepoConfig, *, full: bool = False) -> RepoStats:
+def _build_repo(conn: sqlite3.Connection, cfg: Config, repo: RepoConfig, *, full: bool = False) -> RepoStats:
     t0 = time.monotonic()
     st = RepoStats(repo=repo.name)
     if not repo.path.is_dir():
@@ -128,9 +140,19 @@ def index_repo(conn: sqlite3.Connection, cfg: Config, repo: RepoConfig, *, full:
     if repo.git_pull and (repo.path / ".git").exists():
         if _git(repo.path, "pull", "--ff-only", "--quiet", timeout=180) is None:
             st.errors.append("git pull --ff-only failed (kept current working tree)")
+            return st
+
+    conn.execute("BEGIN IMMEDIATE")
+    head_before = _git(repo.path, "rev-parse", "HEAD")
+    dirty_before = not head_before or _git(repo.path, "status", "--porcelain", "-uall") != ""
+    previous = conn.execute(
+        "SELECT chunk_lines, overlap FROM versions WHERE repo=?", (repo.name,)
+    ).fetchone()
+    if previous is None or tuple(previous) != (cfg.index.chunk_lines, cfg.index.chunk_overlap):
+        full = True
 
     existing = {row["path"]: row for row in conn.execute(
-        "SELECT id, path, size, mtime, sha1 FROM files WHERE repo=?", (repo.name,))}
+        "SELECT id, path, sha1 FROM files WHERE repo=?", (repo.name,))}
     if full:
         for row in existing.values():
             _delete_file_rows(conn, row["id"])
@@ -139,22 +161,18 @@ def index_repo(conn: sqlite3.Connection, cfg: Config, repo: RepoConfig, *, full:
 
     max_bytes = cfg.index.max_file_kb * 1024
     seen: set[str] = set()
-    pending = 0
     for rel in list_candidate_files(repo, cfg.index.exclude):
         st.scanned += 1
-        abs_path = repo.path / rel
+        abs_path, _ = safe_join(repo.path, rel)
         try:
             stat = abs_path.stat()
-        except OSError:
+        except FileNotFoundError:
             continue
         if not abs_path.is_file() or stat.st_size > max_bytes:
             st.skipped += 1
             continue
         seen.add(rel)
         old = existing.get(rel)
-        if old is not None and old["size"] == stat.st_size and old["mtime"] == stat.st_mtime:
-            st.unchanged += 1
-            continue
         try:
             data = abs_path.read_bytes()
         except OSError as e:
@@ -186,10 +204,6 @@ def index_repo(conn: sqlite3.Connection, cfg: Config, repo: RepoConfig, *, full:
             file_id = cur.lastrowid
             st.added += 1
         st.chunks += _index_text(conn, file_id, rel, lang, text, cfg)
-        pending += 1
-        if pending >= 200:
-            conn.commit()
-            pending = 0
 
     for rel, row in existing.items():
         if rel not in seen:
@@ -197,7 +211,11 @@ def index_repo(conn: sqlite3.Connection, cfg: Config, repo: RepoConfig, *, full:
             conn.execute("DELETE FROM files WHERE id=?", (row["id"],))
             st.removed += 1
 
-    head = (_git(repo.path, "rev-parse", "HEAD") or "").strip() or None
+    head_after = _git(repo.path, "rev-parse", "HEAD")
+    if head_after != head_before:
+        raise ValueError("HEAD changed during indexing")
+    head = (head_after or "").strip() or None
+    dirty = dirty_before or _git(repo.path, "status", "--porcelain", "-uall") != ""
     branch = (_git(repo.path, "rev-parse", "--abbrev-ref", "HEAD") or "").strip() or None
     counts = conn.execute(
         "SELECT COUNT(DISTINCT f.id) AS files, COUNT(c.id) AS chunks FROM files f "
@@ -209,9 +227,26 @@ def index_repo(conn: sqlite3.Connection, cfg: Config, repo: RepoConfig, *, full:
         "indexed_at=excluded.indexed_at, file_count=excluded.file_count, chunk_count=excluded.chunk_count",
         (repo.name, str(repo.path), repo.description, head, branch,
          datetime.now(timezone.utc).isoformat(timespec="seconds"), counts["files"], counts["chunks"]))
-    conn.commit()
+    digest = hashlib.sha256()
+    digest.update(json.dumps([repo.name, head, branch, dirty, cfg.index.chunk_lines, cfg.index.chunk_overlap]).encode())
+    for row in conn.execute("SELECT path,sha1 FROM files WHERE repo=? ORDER BY path", (repo.name,)):
+        digest.update(json.dumps(list(row)).encode())
+    conn.execute("INSERT OR REPLACE INTO versions VALUES (?,?,?,?,?,0)",
+                 (repo.name, digest.hexdigest(), dirty, cfg.index.chunk_lines, cfg.index.chunk_overlap))
     st.seconds = time.monotonic() - t0
     return st
+
+
+def index_repo(conn: sqlite3.Connection, cfg: Config, repo: RepoConfig, *, full: bool = False) -> RepoStats:
+    try:
+        stats = _build_repo(conn, cfg, repo, full=full)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        stats = RepoStats(repo=repo.name, errors=[str(exc)])
+    if stats.errors:
+        conn.rollback()
+        conn.execute("UPDATE versions SET failed=1 WHERE repo=?", (repo.name,))
+    conn.commit()
+    return stats
 
 
 def prune_removed_repos(conn: sqlite3.Connection, cfg: Config) -> list[str]:

@@ -39,7 +39,7 @@ tree-sitter 能拿到精確範圍與引用關係，但多一組原生相依（Ma
 SDK 內建的 auth 是給 OAuth 2.1 Resource Server 用的，要有 issuer。內網團隊工具用「一人一把靜態 token」最實際：
 - token 只存 sha256，`codehub token new` 產生時只顯示一次；
 - constant-time 比對；
-- 同一層順便做 CIDR 白名單與 audit log（記錄誰、從哪、呼叫哪個 tool、參數摘要、耗時）。
+- 同一層處理 CIDR 白名單與 audit log。V1.0.6 起依 ADR-010 保存統計。
 middleware 不依賴 SDK 內部 API，SDK 升版不受影響。
 
 ## ADR-007：「有索引才對外」
@@ -56,3 +56,9 @@ MCP 的分工本來就是 server 提供 context、client 的模型負責推理�
 
 開發時最新的是 2.3（`MCPServer`，舊名 `FastMCP`）。`pyproject.toml` 鎖 `mcp>=2.3,<3`。
 相容性靠測試保障：官方 2.x client 走 `server/discover`，再加上舊版 `initialize` 握手的三個協定版本。
+
+## ADR-010：V1.0.6 快照與去識別化
+
+Git HEAD 無法識別未提交內容，直接讀取工作目錄還可能在搜尋後讀到另一版。因此每個專案在同一筆 SQLite 交易內保存切片、原文和版本。每輪重算檔案雜湊，沿用內容相同的切片，代價為額外讀取與儲存空間。只保留最近成功版本，版本不符時請求重新搜尋。
+
+裝置採管理者登記。HTTP 統計使用程序內隨機金鑰產生代號，移除查詢和 IP。服務重啟後跨次關聯能力降低，零命中原因改用部署端人工抽樣。

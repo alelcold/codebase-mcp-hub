@@ -1,0 +1,10 @@
+# Synthetic local-only example. Run from the repository root with -c examples/demo.yaml.
+data_dir: ../data/demo
+server:
+  host: 127.0.0.1
+  require_auth: true
+  tokens_file: ../secrets/demo.txt
+  expose_reindex: false
+repos:
+  - name: demo
+    path: demo

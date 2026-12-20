@@ -23,6 +23,9 @@ from .paths import UnsafePath, glob_match, safe_join
 log = logging.getLogger("codehub.access")
 
 
+PER_FILE_LIMIT = 20
+
+
 class _RgCannotRun(Exception):
     """ripgrep stopped before searching (e.g. a Python regex it cannot parse)."""
 
@@ -82,7 +85,7 @@ def grep(conn: sqlite3.Connection, cfg: Config, pattern: str, *, repo: str | Non
 def _grep_rg(repo: str, root: Path, pattern: str, allowed: set[str], path_glob: str | None,
              regex: bool, case_sensitive: bool, limit: int, timeout: float) -> tuple[list[GrepHit], bool]:
     cmd = ["rg", "--json", "--no-config", "--line-number", "--max-columns", "400",
-           "--max-count", "20", "--max-filesize", "2M"]
+           "--max-count", str(PER_FILE_LIMIT + 1), "--max-filesize", "2M"]
     cmd.append("--case-sensitive" if case_sensitive else "--ignore-case")
     if not regex:
         cmd.append("--fixed-strings")
@@ -92,7 +95,9 @@ def _grep_rg(repo: str, root: Path, pattern: str, allowed: set[str], path_glob: 
     except subprocess.TimeoutExpired:
         return [], True
     hits: list[GrepHit] = []
+    truncated = False
     completed = False  # rg emits a "summary" event once the whole search has run
+    hits_per_file: dict[str, int] = {}
     for line in proc.stdout.splitlines():
         try:
             ev = json.loads(line)
@@ -107,6 +112,10 @@ def _grep_rg(repo: str, root: Path, pattern: str, allowed: set[str], path_glob: 
         rel = Path(rel).as_posix()
         if rel not in allowed or (path_glob and not glob_match(rel, path_glob)):
             continue
+        if hits_per_file.get(rel, 0) >= PER_FILE_LIMIT:
+            truncated = True
+            continue
+        hits_per_file[rel] = hits_per_file.get(rel, 0) + 1
         text = data["lines"].get("text", "").rstrip("\n")
         hits.append(GrepHit(repo, rel, data["line_number"], text[:400]))
         if len(hits) >= limit:
@@ -116,13 +125,13 @@ def _grep_rg(repo: str, root: Path, pattern: str, allowed: set[str], path_glob: 
         # event), the errors were per-file (e.g. permission denied): keep what was found.
         detail = (proc.stderr or "").strip().splitlines()[:1]
         if completed:
-            log.warning("ripgrep skipped some files in %s: %s", repo, detail[0] if detail else "unknown error")
+            log.warning("ripgrep skipped some files")
         elif regex:
             raise _RgCannotRun(detail[0] if detail else "ripgrep failed")
         else:
             raise ValueError("ripgrep could not complete the search")
     hits.sort(key=lambda h: (h.path, h.line))
-    return hits, False
+    return hits, truncated
 
 
 def _grep_py(repo: str, root: Path, pattern: str, allowed: set[str], path_glob: str | None,
@@ -130,33 +139,41 @@ def _grep_py(repo: str, root: Path, pattern: str, allowed: set[str], path_glob: 
     flags = 0 if case_sensitive else re.IGNORECASE
     rx = re.compile(pattern if regex else re.escape(pattern), flags)
     hits: list[GrepHit] = []
+    truncated = False
     for rel in sorted(allowed):
         if path_glob and not glob_match(rel, path_glob):
             continue
         try:
-            text = decode((root / rel).read_bytes())
+            path, _ = safe_join(root, rel)
+            text = decode(path.read_bytes())
         except OSError:
             continue
         if text is None:
             continue
+        count = 0
         for i, line in enumerate(text.splitlines(), start=1):
             if rx.search(line):
+                if count == PER_FILE_LIMIT:
+                    truncated = True
+                    break
+                count += 1
                 hits.append(GrepHit(repo, rel, i, line[:400]))
                 if len(hits) >= limit:
                     return hits, True
-    return hits, False
+    return hits, truncated
 
 
 def read_file(conn: sqlite3.Connection, cfg: Config, repo: str, path: str, *,
               start_line: int = 1, end_line: int | None = None) -> dict:
     r = cfg.repo(repo)
-    abs_path, rel = safe_join(r.path, path)
-    row = conn.execute("SELECT lines FROM files WHERE repo=? AND path=?", (repo, rel)).fetchone()
+    _, rel = safe_join(r.path, path)
+    row = conn.execute("SELECT s.body FROM files f LEFT JOIN snapshots s ON s.file_id=f.id "
+                       "WHERE f.repo=? AND f.path=?", (repo, rel)).fetchone()
     if row is None:
         raise UnsafePath(f"{rel} is not in the index (excluded, binary, too large or does not exist)")
-    text = decode(abs_path.read_bytes())
+    text = row["body"]
     if text is None:
-        raise UnsafePath("binary file")
+        raise ValueError("snapshot unavailable: run codehub index")
     lines = text.splitlines()
     total = len(lines)
     start = max(1, start_line)

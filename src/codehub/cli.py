@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -20,7 +21,7 @@ def _cmd_index(args, cfg) -> int:
         print(s.summary())
         for e in s.errors[:20]:
             print(f"  ! {e}", file=sys.stderr)
-    return 1 if any(s.errors and s.scanned == 0 for s in stats) else 0
+    return 1 if any(s.errors for s in stats) else 0
 
 
 def _cmd_serve(args, cfg) -> int:
@@ -69,11 +70,21 @@ def _cmd_stats(args, cfg) -> int:
 
 
 def _cmd_token(args, cfg) -> int:
-    from .security import _sha256, new_token
+    from .security import _sha256, load_tokens, new_token
 
-    if args.action == "new":
-        if ":" in args.name or not args.name.strip():
-            print("client name must be non-empty and contain no ':'", file=sys.stderr)
+    if args.action == "register":
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", args.name):
+            print("Use a device alias of 1-48 letters, digits, underscores or hyphens.", file=sys.stderr)
+            return 2
+        if not cfg.server.tokens_file:
+            print("Set server.tokens_file before registering a device.", file=sys.stderr)
+            return 2
+        if args.name in load_tokens(cfg).values():
+            print("Device alias already registered.", file=sys.stderr)
+            return 2
+    if args.action in ("new", "register"):
+        if any(c in args.name for c in ":#\r\n") or not args.name.strip():
+            print("invalid client name", file=sys.stderr)
             return 2
         token = new_token()
         path = cfg.server.tokens_file
@@ -91,7 +102,6 @@ def _cmd_token(args, cfg) -> int:
         print("Restart the server to load new tokens.")
         return 0
     if args.action == "list":
-        from .security import load_tokens
         names = sorted(set(load_tokens(cfg).values()))
         print("\n".join(names) if names else "(no tokens)")
         return 0
@@ -149,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=_cmd_stats)
 
     s = sub.add_parser("token", help="manage client tokens")
-    s.add_argument("action", choices=["new", "list"])
+    s.add_argument("action", choices=["new", "register", "list"])
     s.add_argument("name", nargs="?", default="")
     s.set_defaults(fn=_cmd_token)
 

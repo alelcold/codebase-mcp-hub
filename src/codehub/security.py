@@ -101,6 +101,14 @@ def record_results(count: int, *, truncated: bool | None = None) -> None:
             fields["truncated"] = truncated
 
 
+def record_version(info: dict, category: str = "unknown") -> None:
+    fields = _audit_results.get()
+    if fields is not None:
+        fields.update(project=info["project"], category=category,
+                      index_generation=info.get("index_generation"),
+                      indexed_commit=info.get("indexed_commit"), index_status=info["status"])
+
+
 class GuardMiddleware:
     def __init__(self, app: ASGIApp, *, tokens: dict[str, str], allowed_cidrs: list[str],
                  require_auth: bool, audit: logging.Logger | None = None,
@@ -110,6 +118,7 @@ class GuardMiddleware:
         self.networks = [ipaddress.ip_network(c, strict=False) for c in allowed_cidrs]
         self.require_auth = require_auth
         self.audit = audit
+        self.audit_key = secrets.token_bytes(32)
         self.public_paths = public_paths
 
     def _ip_allowed(self, ip: str | None) -> bool:
@@ -144,7 +153,7 @@ class GuardMiddleware:
         path = scope.get("path", "")
         if not self._ip_allowed(ip):
             await _json(send, 403, {"error": "forbidden", "detail": "client IP not in allowed_cidrs"})
-            self._log(ip=ip, client=None, path=path, status=403)
+            self._log(error="http", status=403)
             return
         if path in self.public_paths:
             await self.app(scope, receive, send)
@@ -157,7 +166,7 @@ class GuardMiddleware:
             if client is None:
                 await _json(send, 401, {"error": "unauthorized", "detail": "missing or invalid bearer token"},
                             extra=[(b"www-authenticate", b'Bearer realm="codehub"')])
-                self._log(ip=ip, client=None, path=path, status=401)
+                self._log(error="http", status=401)
                 return
 
         # Buffer the request body so we can audit JSON-RPC calls, then replay it.
@@ -171,6 +180,7 @@ class GuardMiddleware:
                 body += msg.get("body", b"")
                 more = msg.get("more_body", False)
                 if len(body) > MAX_BODY:
+                    self._log(error="http", status=413)
                     await _json(send, 413, {"error": "request too large"})
                     return
         replayed = False
@@ -183,8 +193,16 @@ class GuardMiddleware:
             return await receive()
 
         status_box = {"status": 0}
+        response = bytearray()
+        response_size = 0
 
         async def send_wrapper(message: Message) -> None:
+            nonlocal response_size
+            if message["type"] == "http.response.body":
+                chunk = message.get("body", b"")
+                response_size += len(chunk)
+                if response_size <= MAX_BODY:
+                    response.extend(chunk)
             if message["type"] == "http.response.start":
                 status_box["status"] = message["status"]
             await send(message)
@@ -192,42 +210,63 @@ class GuardMiddleware:
         t0 = time.monotonic()
         scope = dict(scope)
         scope.setdefault("state", {})["codehub_client"] = client
-        results = {}
+        results = {"category": "unknown"}
         context_token = _audit_results.set(results)
         try:
             await self.app(scope, replay if scope.get("method") == "POST" else receive, send_wrapper)
         finally:
             _audit_results.reset(context_token)
-        self._log(ip=ip, client=client, path=path, status=status_box["status"],
+        error = "http" if status_box["status"] >= 400 else None
+        if response and response_size <= MAX_BODY:
+            try:
+                payload = json.loads(response)
+                if isinstance(payload, dict):
+                    result = payload.get("result")
+                    if "error" in payload:
+                        error = "rpc"
+                    elif isinstance(result, dict) and result.get("isError"):
+                        error = "tool"
+            except ValueError:
+                error = "invalid_response"
+        session = headers.get(b"x-codehub-session") or headers.get(b"mcp-session-id")
+        self._log(client=client, status=status_box["status"], error=error,
+                  session=self._alias(session) if session else "unknown",
+                  estimated_tokens=(response_size + 3) // 4, actual_tokens=None,
                   rpc=_rpc_summary(body), ms=round((time.monotonic() - t0) * 1000, 1), **results)
+
+    def _alias(self, value: bytes) -> str:
+        return hmac.new(self.audit_key, value, "sha256").hexdigest()[:20]
 
     def _log(self, **fields: Any) -> None:
         if self.audit is None:
             return
-        fields = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **{k: v for k, v in fields.items() if v is not None}}
+        for key in ("client", "project"):
+            if fields.get(key):
+                fields[key] = self._alias(fields[key].encode())
+        fields["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         self.audit.info(json.dumps(fields, ensure_ascii=False))
 
 
-def _rpc_summary(body: bytes) -> Any:
-    if not body:
-        return None
+TOOLS = {
+    "list_repos", "search_codebase", "grep_code", "read_file", "list_files", "find_symbol",
+    "reindex", "list_projects", "get_project_overview", "search_flow", "search_code",
+    "search_docs", "get_source",
+}
+
+
+def _rpc_summary(body: bytes) -> dict:
     try:
-        payload = json.loads(body)
+        request = json.loads(body)
     except (ValueError, UnicodeDecodeError):
-        return {"invalid_json": True}
-    items = payload if isinstance(payload, list) else [payload]
-    out = []
-    for it in items:
-        if not isinstance(it, dict):
-            continue
-        entry: dict[str, Any] = {"method": it.get("method")}
-        params = it.get("params") or {}
-        if it.get("method") == "tools/call" and isinstance(params, dict):
-            entry["tool"] = params.get("name")
-            args = json.dumps(params.get("arguments", {}), ensure_ascii=False)
-            entry["args"] = args if len(args) <= 500 else args[:500] + "…"
-        out.append(entry)
-    return out[0] if len(out) == 1 else out
+        return {}
+    if not isinstance(request, dict):
+        return {}
+    method = request.get("method")
+    if method != "tools/call":
+        return {"method": method if method in ("tools/list", "initialize", "server/discover") else "other"}
+    params = request.get("params")
+    tool = params.get("name") if isinstance(params, dict) else None
+    return {"method": method, "tool": tool if isinstance(tool, str) and tool in TOOLS else "unknown"}
 
 
 async def _json(send: Send, status: int, payload: dict[str, Any],

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -33,6 +33,20 @@ CREATE TABLE IF NOT EXISTS files (
     UNIQUE (repo, path)
 );
 CREATE INDEX IF NOT EXISTS files_repo ON files(repo);
+
+CREATE TABLE IF NOT EXISTS snapshots (
+    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    body TEXT NOT NULL,
+    flow TEXT
+);
+CREATE TABLE IF NOT EXISTS versions (
+    repo TEXT PRIMARY KEY REFERENCES repos(name) ON DELETE CASCADE,
+    generation TEXT NOT NULL,
+    dirty INTEGER NOT NULL,
+    chunk_lines INTEGER NOT NULL,
+    overlap INTEGER NOT NULL,
+    failed INTEGER NOT NULL DEFAULT 0
+);
 
 CREATE TABLE IF NOT EXISTS chunks (
     id         INTEGER PRIMARY KEY,
@@ -72,7 +86,7 @@ def connect(db_path: Path, *, readonly: bool = False) -> sqlite3.Connection:
         conn = sqlite3.connect(db_path, check_same_thread=False, timeout=30)
         conn.execute("PRAGMA journal_mode=WAL")  # readers (server) never block the indexer
         conn.executescript(SCHEMA)
-        conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
         conn.commit()
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
